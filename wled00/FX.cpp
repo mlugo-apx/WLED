@@ -79,6 +79,9 @@
 //#define MAX_FREQUENCY   5120
 //#define MAX_FREQ_LOG10  3.71f
 
+// Forward declarations for consolidated effects
+uint16_t mode_chase_colors(void);  // Enhanced Chase - consolidates Chase 2 and Chase 3
+
 // effect utility functions
 uint8_t sin_gap(uint16_t in) {
   if (in & 0x100) return 0;
@@ -1178,12 +1181,17 @@ static const char _data_FX_MODE_CHASE_FLASH_RANDOM[] PROGMEM = "Chase Flash Rnd@
 
 
 /*
- * Alternating color/sec pixels running.
+ * Chase 2 - DEPRECATED: Now redirects to enhanced Chase effect with 2 colors.
+ * Kept for backwards compatibility with existing presets.
+ * See mode_chase_colors() for the consolidated implementation.
  */
 uint16_t mode_running_color(void) {
-  return running(SEGCOLOR(0), SEGCOLOR(1));
+  SEGMENT.custom3 = 1;  // Force 2 colors
+  SEGMENT.check1 = false;  // Use segment colors, not palette
+  SEGMENT.check2 = false;  // No mirror
+  return mode_chase_colors();
 }
-static const char _data_FX_MODE_RUNNING_COLOR[] PROGMEM = "Chase 2@!,Width;!,!;!";
+static const char _data_FX_MODE_RUNNING_COLOR[] PROGMEM = "Chase 2@!,Width;!,!;!;1d";
 
 
 /*
@@ -1642,12 +1650,91 @@ uint16_t tricolor_chase(uint32_t color1, uint32_t color2) {
 
 
 /*
- * Tricolor chase mode
+ * Chase 3 - DEPRECATED: Now redirects to enhanced Chase effect with 3 colors.
+ * Kept for backwards compatibility with existing presets.
+ * See mode_chase_colors() for the consolidated implementation.
  */
 uint16_t mode_tricolor_chase(void) {
-  return tricolor_chase(SEGCOLOR(2), SEGCOLOR(0));
+  SEGMENT.custom3 = 2;  // Force 3 colors
+  SEGMENT.check1 = false;  // Use segment colors, not palette
+  SEGMENT.check2 = false;  // No mirror
+  return mode_chase_colors();
 }
-static const char _data_FX_MODE_TRICOLOR_CHASE[] PROGMEM = "Chase 3@!,Size;1,2,3;!";
+static const char _data_FX_MODE_TRICOLOR_CHASE[] PROGMEM = "Chase 3@!,Size;1,2,3;!;1d";
+
+
+/*
+ * Enhanced Chase effect with configurable color count and mirror mode.
+ * Colors: 1-5 colors via c3 slider (0-4 maps to 1-5)
+ * Mirror: Symmetric animation for even color counts (o2)
+ * Palette: Use palette colors instead of segment colors (o1)
+ * Follows patterns from tricolor_chase and running_base.
+ * Part of GitHub Issue #4978 - Consolidate Redundant Effects
+ */
+static uint32_t chase_color(uint8_t idx, uint8_t count, bool usePalette) {
+  if (usePalette) {
+    uint8_t palIdx = (count > 1) ? (idx * 255) / (count - 1) : 0;
+    return SEGMENT.color_from_palette(palIdx, false, false, 0);
+  }
+  return SEGCOLOR(idx % 3);
+}
+
+uint16_t mode_chase_colors(void) {
+  if (SEGLEN <= 1) return mode_static();
+
+  // Parameters - clamp c3 to 0-15 for 1-16 colors
+  uint8_t colorCount = min((uint8_t)((SEGMENT.custom3 & 0x1F) + 1), (uint8_t)16);
+  bool usePalette = SEGMENT.check1;
+  bool mirror = SEGMENT.check2 && (colorCount % 2 == 0);
+  bool inward = SEGMENT.check3;  // Mirror direction: true = ends toward center
+
+  // Width per color band (from tricolor_chase pattern)
+  unsigned width = 1 + (SEGMENT.intensity >> 4);  // 1-16 per color
+  unsigned totalWidth = width * colorCount;
+
+  // Timing (from tricolor_chase pattern)
+  uint32_t cycleTime = 50 + ((255 - SEGMENT.speed) << 1);
+  uint32_t it = strip.now / cycleTime;
+  unsigned offset = it % totalWidth;
+
+  if (mirror) {
+    // Symmetric animation from center
+    unsigned halfLen = SEGLEN / 2;
+
+    for (unsigned i = 0; i < SEGLEN; i++) {
+      unsigned pos;
+      // Distance from center
+      unsigned distFromCenter = (i < halfLen) ? (halfLen - 1 - i) : (i - halfLen);
+
+      if (inward) {
+        // Ends toward center: animation flows inward
+        pos = (distFromCenter + offset) % totalWidth;
+      } else {
+        // Center toward ends: animation flows outward
+        pos = (distFromCenter + totalWidth - (offset % totalWidth)) % totalWidth;
+      }
+
+      unsigned colorIdx = pos / width;
+      if (colorIdx >= colorCount) colorIdx = colorCount - 1;
+
+      uint32_t color = chase_color(colorIdx, colorCount, usePalette);
+      SEGMENT.setPixelColor(i, color);
+    }
+  } else {
+    // Standard single-direction chase
+    for (unsigned i = 0; i < SEGLEN; i++) {
+      unsigned pos = (i + offset) % totalWidth;
+      unsigned colorIdx = pos / width;
+      if (colorIdx >= colorCount) colorIdx = colorCount - 1;
+
+      uint32_t color = chase_color(colorIdx, colorCount, usePalette);
+      SEGMENT.setPixelColor(SEGLEN - 1 - i, color);
+    }
+  }
+
+  return FRAMETIME;
+}
+static const char _data_FX_MODE_CHASE_COLORS[] PROGMEM = "Chase@!,Width,,,Colors (1-16),Palette,Mirror,Inward;Fx,Bg,Cs;!;1d;c3=0";
 
 
 /*
@@ -10863,6 +10950,7 @@ void WS2812FX::setupEffectData() {
   addEffect(FX_MODE_IMAGE, &mode_image, _data_FX_MODE_IMAGE);
   #endif
   addEffect(FX_MODE_TRICOLOR_CHASE, &mode_tricolor_chase, _data_FX_MODE_TRICOLOR_CHASE);
+  addEffect(FX_MODE_CHASE_COLORS, &mode_chase_colors, _data_FX_MODE_CHASE_COLORS);
   addEffect(FX_MODE_TRICOLOR_WIPE, &mode_tricolor_wipe, _data_FX_MODE_TRICOLOR_WIPE);
   addEffect(FX_MODE_TRICOLOR_FADE, &mode_tricolor_fade, _data_FX_MODE_TRICOLOR_FADE);
   addEffect(FX_MODE_LIGHTNING, &mode_lightning, _data_FX_MODE_LIGHTNING);
